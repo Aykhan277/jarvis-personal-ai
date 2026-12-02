@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from openjarvis.core.paths import get_config_dir
-from openjarvis.memory.store import FactStore
+from openjarvis.memory.store import RECALLABLE_TRUST_TIERS, FactStore
 
 PROFILE_SCHEMA_VERSION = 1
 DEFAULT_PROFILE_FILENAME = "user_profile.json"
@@ -36,6 +36,12 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...], float], ...] = (
             r"\bavoid(?:s|ed)?\b",
             r"\bfavorite\b",
             r"\bfavourite\b",
+            r"\bxoşlayıram\b",
+            r"\bxoşlayır\b",
+            r"\bsevirəm\b",
+            r"\bsevir\b",
+            r"\büstünlük verirəm\b",
+            r"\btercih edirəm\b",
         ),
         0.85,
     ),
@@ -48,6 +54,11 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...], float], ...] = (
             r"\btarget(?:s|ed)?\b",
             r"\bplan(?:s|ned)? to\b",
             r"\bworking toward\b",
+            r"\bməqsədim\b",
+            r"\bməqsəd\b",
+            r"\bistəyirəm\b",
+            r"\bhədəfim\b",
+            r"\bplanlaşdırıram\b",
         ),
         0.85,
     ),
@@ -60,6 +71,10 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...], float], ...] = (
             r"\bdeveloping\b",
             r"\bproduct\b",
             r"\binitiative\b",
+            r"\blayihə\b",
+            r"\bstartap\b",
+            r"\bqururam\b",
+            r"\binkişaf etdirirəm\b",
         ),
         0.80,
     ),
@@ -74,6 +89,10 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...], float], ...] = (
             r"\blimited to\b",
             r"\bbudget\b",
             r"\bavailable time\b",
+            r"\bməhdudiyyət\b",
+            r"\bbacarmıram\b",
+            r"\bbüdcə\b",
+            r"\bməhdud\b",
         ),
         0.80,
     ),
@@ -86,6 +105,10 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...], float], ...] = (
             r"\bdeadline\b",
             r"\bneeds? to\b",
             r"\bshould\b",
+            r"\btapşır\w*",
+            r"\bson tarix\b",
+            r"\bnövbəti addım\b",
+            r"\betməlidir\b",
         ),
         0.75,
     ),
@@ -101,6 +124,10 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...], float], ...] = (
             r"\bworks as\b",
             r"\bbased in\b",
             r"\bjob title\b",
+            r"\bmənim adım\b",
+            r"\byaşayıram\b",
+            r"\bişləyirəm\b",
+            r"\btələbəyəm\b",
         ),
         0.75,
     ),
@@ -141,21 +168,26 @@ class UserProfile:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> UserProfile:
+        if not isinstance(data, dict):
+            raise ValueError("User profile document must be a JSON object")
         if data.get("schema_version") != PROFILE_SCHEMA_VERSION:
             raise ValueError(
                 f"Unsupported user profile schema version: "
                 f"{data.get('schema_version')!r}"
             )
 
-        return cls(
-            schema_version=data["schema_version"],
-            generated_at=float(data["generated_at"]),
-            source_fact_count=int(data["source_fact_count"]),
-            entries=[
-                ProfileEntry(**entry)
-                for entry in data.get("entries", [])
-            ],
-        )
+        entries = data.get("entries", [])
+        if not isinstance(entries, list):
+            raise ValueError("User profile entries must be a list")
+        try:
+            return cls(
+                schema_version=PROFILE_SCHEMA_VERSION,
+                generated_at=float(data["generated_at"]),
+                source_fact_count=int(data["source_fact_count"]),
+                entries=[ProfileEntry(**entry) for entry in entries],
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Malformed user profile document") from exc
 
     def recallable_entries(self) -> list[ProfileEntry]:
         """Return only facts whose original trust metadata permits recall."""
@@ -274,6 +306,35 @@ def build_user_profile(
     destination = Path(path) if path is not None else _default_profile_path()
     _write_profile_atomic(profile, destination)
     return profile
+
+
+class ProfileManager:
+    """Read-only access to a persisted profile and its provenance."""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path is not None else _default_profile_path()
+
+    def load(self) -> UserProfile:
+        return load_user_profile(self.path)
+
+    def entries(self, category: str | None = None) -> list[ProfileEntry]:
+        profile = self.load()
+        if category is None:
+            return list(profile.entries)
+        return [entry for entry in profile.entries if entry.category == category]
+
+    def recallable_entries(self, category: str | None = None) -> list[ProfileEntry]:
+        """Return entries whose flag and provenance both permit recall."""
+        return [
+            entry
+            for entry in self.entries(category)
+            if entry.recallable is True
+            and isinstance(entry.trust, str)
+            and entry.trust.strip().lower() in RECALLABLE_TRUST_TIERS
+        ]
+
+    def entries_for_review(self) -> list[ProfileEntry]:
+        return [entry for entry in self.entries() if entry.needs_review]
 
 
 def load_user_profile(path: str | Path | None = None) -> UserProfile:
